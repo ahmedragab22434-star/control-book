@@ -1,11 +1,13 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
-import 'package:pdfrx/pdfrx.dart';
+import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
 
 import '../services/library_db.dart';
 import 'passage_screen.dart';
 
 /// عرض صفحة الـ PDF الأصلية زي ما هي في الملف (بالصور والجداول والتنسيق).
-/// بيفتح على صفحة النتيجة، وتقدر تكبّر بإصبعين وتقلّب لباقي الصفحات.
+/// بيفتح على صفحة النتيجة، وتقدر تكبّر بصباعين وتقلّب لباقي الصفحات.
 class PdfPageScreen extends StatefulWidget {
   final SearchHit hit;
   final List<String> terms;
@@ -17,18 +19,18 @@ class PdfPageScreen extends StatefulWidget {
 
 class _PdfPageScreenState extends State<PdfPageScreen> {
   final _controller = PdfViewerController();
-  int _page = 1;
+  late int _page = widget.hit.unit;
   int _total = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _page = widget.hit.unit;
-  }
 
   void _goTo(int page) {
     if (page < 1 || (_total > 0 && page > _total)) return;
-    _controller.goToPage(pageNumber: page);
+    _controller.jumpToPage(page);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
   }
 
   @override
@@ -53,22 +55,24 @@ class _PdfPageScreenState extends State<PdfPageScreen> {
         ],
       ),
       body: Directionality(
-        // عارض الـ PDF بيشتغل أحسن من الشمال لليمين
         textDirection: TextDirection.ltr,
-        child: PdfViewer.file(
-          h.storedPath,
+        child: SfPdfViewer.file(
+          File(h.storedPath),
           controller: _controller,
-          initialPageNumber: h.unit,
-          params: PdfViewerParams(
-            onViewerReady: (document, controller) {
-              setState(() => _total = document.pages.length);
-            },
-            onPageChanged: (pageNumber) {
-              if (pageNumber != null && mounted) {
-                setState(() => _page = pageNumber);
-              }
-            },
-          ),
+          canShowScrollHead: true,
+          canShowPaginationDialog: false,
+          enableDoubleTapZooming: true,
+          onDocumentLoaded: (details) {
+            setState(() => _total = details.document.pages.count);
+            _controller.jumpToPage(h.unit);
+          },
+          onPageChanged: (details) {
+            if (mounted) setState(() => _page = details.newPageNumber);
+          },
+          onDocumentLoadFailed: (details) {
+            ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('مش قادر أفتح الملف: ${details.description}')));
+          },
         ),
       ),
       bottomNavigationBar: SafeArea(
