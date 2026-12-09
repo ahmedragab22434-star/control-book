@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../brand.dart';
-import '../services/arabic_text.dart';
 import '../services/library_db.dart';
 import '../services/library_service.dart';
 import '../widgets/highlighted_text.dart';
@@ -51,7 +50,7 @@ class _SearchScreenState extends State<SearchScreen> {
     FocusScope.of(context).unfocus();
     setState(() {
       _lastQuery = q;
-      _terms = queryTerms(q);
+      _terms = LibraryDb.highlightTerms(q);
       _results = _lib.search(q, bookIds: _selectedBooks);
     });
   }
@@ -124,7 +123,7 @@ class _SearchScreenState extends State<SearchScreen> {
             minLines: 1,
             maxLines: 3,
             decoration: InputDecoration(
-              hintText: 'اكتب سؤالك… مثلاً: توصيل ستار دلتا',
+              hintText: 'اوصف اللي محتاجه بكلامك… مثلاً: إزاي أوصل موتور ستار دلتا بتايمر',
               filled: true,
               border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(28),
@@ -151,7 +150,7 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
             const Spacer(),
             if (_results != null)
-              Text('${_results!.length} نتيجة',
+              Text('${_results!.length} صفحة',
                   style: TextStyle(color: scheme.outline)),
           ]),
         ),
@@ -268,6 +267,26 @@ class _ResultCard extends StatelessWidget {
                         fontSize: 12, color: scheme.onSecondaryContainer)),
               ),
             ]),
+            if (hit.conceptCount > 1) ...[
+              const SizedBox(height: 8),
+              Wrap(spacing: 6, runSpacing: 4, children: [
+                Text('فيها ${hit.matched} من ${hit.conceptCount}:',
+                    style: TextStyle(fontSize: 12, color: scheme.outline)),
+                for (final l in hit.matchedLabels)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: scheme.tertiaryContainer,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(l,
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: scheme.onTertiaryContainer)),
+                  ),
+              ]),
+            ],
             const SizedBox(height: 8),
             HighlightedText(hit.content, terms: terms, maxLines: 6),
           ]),

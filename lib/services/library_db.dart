@@ -4,6 +4,7 @@ library;
 import 'package:sqlite3/sqlite3.dart';
 
 import 'arabic_text.dart';
+import 'smart_query.dart';
 import 'text_extractor.dart';
 
 class Book {
@@ -46,6 +47,11 @@ class SearchHit {
   final String format;
 
   bool get isPdf => format == 'pdf';
+
+  /// كام مفهوم من طلبك موجود في الصفحة دي (من إجمالي المفاهيم)
+  int matched = 0;
+  int conceptCount = 0;
+  List<String> matchedLabels = const [];
 
   SearchHit.fromRow(Row r)
       : passageId = r['id'] as int,
@@ -196,15 +202,11 @@ class LibraryDb {
   }
 
   // ------------------------------------------------------------- البحث
-  /// بيدور على الفقرات الأقرب للسؤال، مرتبة بالأهمية (BM25).
+  /// بحث بالمعنى: بيفهم وصفك، ويرجّع الصفحات الأنسب مرتبة.
+  /// كل نتيجة = صفحة واحدة (أحسن فقرة فيها) + كام مفهوم من طلبك موجود فيها.
   List<SearchHit> search(String question, {Set<int>? bookIds, int limit = 40}) {
-    final terms = queryTerms(question);
-    if (terms.isEmpty) return [];
-
-    // كل كلمة بتتطابق مع أولها (prefix) علشان "كتاب" تلاقي "كتابه" و"كتابات"
-    final match = terms
-        .map((t) => t.length <= 2 ? '"$t"' : '"$t"*')
-        .join(' OR ');
+    final q = SmartQuery.parse(question);
+    if (q.isEmpty) return [];
 
     final filter = (bookIds == null || bookIds.isEmpty)
         ? ''
@@ -212,35 +214,55 @@ class LibraryDb {
 
     final rows = _db.select('''
       SELECT p.id, p.book_id, p.unit, p.seq, p.content,
-             b.title, b.unit_label, b.stored_path, b.format, bm25(passages_fts) AS score
+             b.title, b.unit_label, b.stored_path, b.format,
+             bm25(passages_fts) AS score
       FROM passages_fts
       JOIN passages p ON p.id = passages_fts.rowid
       JOIN books b ON b.id = p.book_id
       WHERE passages_fts MATCH ? $filter
       ORDER BY score
-      LIMIT ?
-    ''', [match, limit * 3]);
+      LIMIT 400
+    ''', [q.ftsMatch]);
 
-    // نرفع الفقرات اللي فيها كلمات أكتر من السؤال، ولو الكلمات جنب بعض
-    final hits = rows.map(SearchHit.fromRow).toList();
-    final scored = <(SearchHit, double)>[];
-    for (final h in hits) {
-      final norm = normalizeForIndex(h.content);
-      final words = norm.split(' ');
-      var covered = 0;
-      for (final t in terms) {
-        if (words.any((w) => w.startsWith(t))) covered++;
+    // نجمّع الفقرات حسب الصفحة
+    final pages = <String, _PageAgg>{};
+    for (final r in rows) {
+      final h = SearchHit.fromRow(r);
+      final found = q.matchedIn(normalizeForIndex(h.content));
+      final key = '${h.bookId}:${h.unit}';
+      final agg = pages.putIfAbsent(key, () => _PageAgg());
+      agg.concepts.addAll(found);
+      agg.relevance += -h.score;
+      final passageScore = found.length * 10 - h.score;
+      if (agg.best == null || passageScore > agg.bestScore) {
+        agg.best = h;
+        agg.bestScore = passageScore;
       }
-      final coverage = covered / terms.length;
-      final phraseBonus =
-          terms.length > 1 && norm.contains(terms.join(' ')) ? 2.0 : 0.0;
-      // bm25 بيرجع رقم سالب: كل ما يقل كل ما يبقى أحسن
-      final finalScore = -h.score + coverage * 5 + phraseBonus;
-      scored.add((h, finalScore));
     }
-    scored.sort((a, b) => b.$2.compareTo(a.$2));
-    return scored.take(limit).map((e) => e.$1).toList();
+
+    final total = q.concepts.length;
+    final list = pages.values.toList()
+      ..sort((a, b) {
+        // الأول: الصفحة اللي فيها مفاهيم أكتر من طلبك
+        final c = b.concepts.length.compareTo(a.concepts.length);
+        if (c != 0) return c;
+        return b.relevance.compareTo(a.relevance);
+      });
+
+    return [
+      for (final agg in list.take(limit))
+        agg.best!
+          ..matched = agg.concepts.length
+          ..conceptCount = total
+          ..matchedLabels = [
+            for (final i in (agg.concepts.toList()..sort())) q.concepts[i].label
+          ],
+    ];
   }
+
+  /// الكلمات اللي تتظلل في النتايج
+  static List<String> highlightTerms(String question) =>
+      SmartQuery.parse(question).highlightTerms;
 
   /// الفقرات اللي قبل وبعد فقرة معينة (لعرض السياق).
   List<SearchHit> context(int bookId, int seq, {int radius = 2}) => _db
@@ -255,4 +277,11 @@ class LibraryDb {
       .toList();
 
   void dispose() => _db.dispose();
+}
+
+class _PageAgg {
+  final Set<int> concepts = {};
+  double relevance = 0;
+  SearchHit? best;
+  double bestScore = double.negativeInfinity;
 }
