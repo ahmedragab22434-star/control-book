@@ -1,0 +1,49 @@
+name: Build Auto Control
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter create --org com.autocontroleg --project-name auto_control --platforms=android,ios,windows,macos,linux .
+      - run: flutter pub get
+      - run: dart run flutter_launcher_icons
+      - name: App name + links
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="auto_control"/android:label="Auto Control"/' $M
+          sed -i 's#<queries>#<queries><intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent><intent><action android:name="android.intent.action.DIAL" /><data android:scheme="tel" /></intent>#' $M
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoControl-Android
+          path: build/app/outputs/flutter-apk/app-release.apk
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter create --org com.autocontroleg --project-name auto_control --platforms=android,ios,windows,macos,linux .
+      - run: flutter pub get
+      - run: dart run flutter_launcher_icons
+      - name: Window title
+        shell: bash
+        run: sed -i 's/L"auto_control"/L"Auto Control"/' windows/runner/main.cpp
+      - run: flutter build windows --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoControl-Windows
+          path: build/windows/x64/runner/Release/
