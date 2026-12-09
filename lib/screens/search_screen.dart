@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../brand.dart';
@@ -6,6 +8,7 @@ import '../services/library_db.dart';
 import '../services/library_service.dart';
 import '../widgets/highlighted_text.dart';
 import 'passage_screen.dart';
+import 'pdf_page_screen.dart';
 
 class SearchScreen extends StatefulWidget {
   final VoidCallback onOpenLibrary;
@@ -209,9 +212,15 @@ class _SearchScreenState extends State<SearchScreen> {
       itemBuilder: (context, i) => _ResultCard(
         hit: _results![i],
         terms: _terms,
-        onTap: () => Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => PassageScreen(hit: _results![i], terms: _terms),
-        )),
+        onTap: () {
+          final hit = _results![i];
+          // كتب الـ PDF بتفتح على الصفحة الأصلية نفسها
+          final Widget page = hit.isPdf && File(hit.storedPath).existsSync()
+              ? PdfPageScreen(hit: hit, terms: _terms)
+              : PassageScreen(hit: hit, terms: _terms);
+          Navigator.of(context)
+              .push(MaterialPageRoute(builder: (_) => page));
+        },
       ),
     );
   }
@@ -253,7 +262,8 @@ class _ResultCard extends StatelessWidget {
                   color: scheme.secondaryContainer,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Text('${hit.unitLabel} ${hit.unit}',
+                child: Text(
+                    '${hit.isPdf ? '📄 ' : ''}${hit.unitLabel} ${hit.unit}',
                     style: TextStyle(
                         fontSize: 12, color: scheme.onSecondaryContainer)),
               ),

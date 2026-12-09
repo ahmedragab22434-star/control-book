@@ -42,6 +42,10 @@ class SearchHit {
   final int seq;
   final String content;
   final double score;
+  final String storedPath;
+  final String format;
+
+  bool get isPdf => format == 'pdf';
 
   SearchHit.fromRow(Row r)
       : passageId = r['id'] as int,
@@ -51,7 +55,9 @@ class SearchHit {
         unit = r['unit'] as int,
         seq = r['seq'] as int,
         content = r['content'] as String,
-        score = (r['score'] as num).toDouble();
+        score = (r['score'] as num).toDouble(),
+        storedPath = r['stored_path'] as String,
+        format = r['format'] as String;
 }
 
 class LibraryDb {
@@ -206,7 +212,7 @@ class LibraryDb {
 
     final rows = _db.select('''
       SELECT p.id, p.book_id, p.unit, p.seq, p.content,
-             b.title, b.unit_label, bm25(passages_fts) AS score
+             b.title, b.unit_label, b.stored_path, b.format, bm25(passages_fts) AS score
       FROM passages_fts
       JOIN passages p ON p.id = passages_fts.rowid
       JOIN books b ON b.id = p.book_id
@@ -240,7 +246,7 @@ class LibraryDb {
   List<SearchHit> context(int bookId, int seq, {int radius = 2}) => _db
       .select('''
         SELECT p.id, p.book_id, p.unit, p.seq, p.content,
-               b.title, b.unit_label, 0 AS score
+               b.title, b.unit_label, b.stored_path, b.format, 0 AS score
         FROM passages p JOIN books b ON b.id = p.book_id
         WHERE p.book_id = ? AND p.seq BETWEEN ? AND ?
         ORDER BY p.seq

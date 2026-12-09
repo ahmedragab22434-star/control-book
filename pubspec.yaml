@@ -1,5 +1,5 @@
 name: auto_control
-description: "Auto Control - Engineering Library"
+description: "Auto Control - المكتبة الهندسية: بحث في الكتب بدون إنترنت"
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -12,14 +12,29 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
+
+  # قاعدة بيانات SQLite مع محرك البحث النصي FTS5 (تشتغل على كل الأنظمة)
   sqlite3: ^2.4.6
   sqlite3_flutter_libs: ^0.5.26
+
+  # مسارات حفظ الملفات داخل التطبيق
   path_provider: ^2.1.4
   path: ^1.9.0
+
+  # اختيار الملفات والمجلدات
   file_picker: ^10.3.2
+
+  # استخراج النص من ملفات PDF (بدون إنترنت)
   syncfusion_flutter_pdf: ^33.2.13
+  pdfrx: '>=1.1.0 <3.0.0'
+
+  # فك ملفات DOCX و EPUB
   archive: ^3.6.1
+
+  # فتح واتساب والتليفون والموقع من شاشة التواصل
   url_launcher: ^6.3.1
+
+  # بصمة الملف لمعرفة هل اتغير ولا لأ
   crypto: ^3.0.5
 
 dev_dependencies:
@@ -33,6 +48,7 @@ flutter:
   assets:
     - assets/icon.png
 
+# أيقونة التطبيق لكل الأنظمة: شغّل  dart run flutter_launcher_icons
 flutter_launcher_icons:
   image_path: assets/icon.png
   android: true

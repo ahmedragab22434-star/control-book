@@ -4,6 +4,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
@@ -68,13 +69,76 @@ ExtractedBook _extractPdf(List<int> bytes) {
       } catch (_) {
         raw = '';
       }
-      final text = cleanExtractedText(raw);
+      final text = fixReversedArabic(cleanExtractedText(raw));
       if (text.isNotEmpty) units.add(BookUnit(i + 1, text));
     }
     return ExtractedBook('pdf', 'صفحة', units);
   } finally {
     doc.dispose();
   }
+}
+
+/// نقطة بداية الـ Isolate اللي بيقرا PDF صفحة صفحة ويبعت كل صفحة أول ما تخلص.
+/// args = [SendPort, path]
+void pdfWorker(List<Object> args) {
+  final send = args[0] as SendPort;
+  final path = args[1] as String;
+  PdfDocument? doc;
+  try {
+    doc = PdfDocument(inputBytes: File(path).readAsBytesSync());
+    final total = doc.pages.count;
+    send.send({'total': total});
+    final extractor = PdfTextExtractor(doc);
+    for (var i = 0; i < total; i++) {
+      String raw;
+      try {
+        raw = extractor.extractText(startPageIndex: i, endPageIndex: i);
+      } catch (_) {
+        raw = '';
+      }
+      send.send({'i': i + 1, 't': fixReversedArabic(cleanExtractedText(raw))});
+    }
+    send.send({'done': true});
+  } catch (e) {
+    send.send({'error': '$e'});
+  } finally {
+    doc?.dispose();
+  }
+}
+
+// ---------------------------------------------------------------- عربي مقلوب
+// ملفات PDF عربي كتير بتطلع النص "بالترتيب المرئي": حروف كل كلمة مقلوبة
+// (مثلاً "الكتاب" تطلع "باتكلا"). بنكتشف ده من كترة الكلمات اللي آخرها "لا"
+// (يعني "ال" مقلوبة) مقارنة باللي أولها "ال"، ولو الصفحة مقلوبة نعدلها.
+
+final RegExp _arabicChar = RegExp(r'[\u0600-\u06FF]');
+final RegExp _nonArabic = RegExp(r'[^\u0600-\u06FF]');
+final RegExp _latinRun =
+    RegExp(r'[A-Za-z0-9][A-Za-z0-9 .,:;_\-/@%+]*[A-Za-z0-9]|[A-Za-z0-9]');
+
+String fixReversedArabic(String text) {
+  var normal = 0, reversed = 0;
+  for (final w in text.split(RegExp(r'\s+'))) {
+    final c = w.replaceAll(_nonArabic, '');
+    if (c.length < 3) continue;
+    if (c.startsWith('ال')) normal++;
+    if (c.endsWith('لا')) reversed++;
+  }
+  if (reversed < 2 || reversed <= normal) return text;
+  return text.split('\n').map(_reverseLine).join('\n');
+}
+
+String _reverseLine(String line) {
+  if (!_arabicChar.hasMatch(line)) return line;
+  final rev = String.fromCharCodes(line.runes.toList().reversed);
+  // الكلام الإنجليزي والأرقام نرجّعهم لترتيبهم الطبيعي
+  final fixed = rev.replaceAllMapped(
+      _latinRun, (m) => String.fromCharCodes(m[0]!.runes.toList().reversed));
+  // الأقواس بتتعكس مع القلب
+  return fixed
+      .replaceAll('(', '\u0000')
+      .replaceAll(')', '(')
+      .replaceAll('\u0000', ')');
 }
 
 // ---------------------------------------------------------------- DOCX
