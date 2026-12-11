@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -11,6 +12,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3_flutter_libs/sqlite3_flutter_libs.dart';
 
+import 'ai/claude_client.dart';
+import 'ai/embedder.dart';
 import 'library_db.dart';
 import 'text_extractor.dart';
 
@@ -104,6 +107,81 @@ class LibraryService extends ChangeNotifier {
     await _booksDir.create(recursive: true);
     db = LibraryDb.open(p.join(support.path, 'library.db'));
     _reload();
+    // تشغيل الذكاء الاصطناعي في الخلفية (مش بيأخر فتح التطبيق)
+    unawaited(_startAi());
+  }
+
+  // ------------------------------------------------------------- الذكاء الاصطناعي (من غير نت)
+  final embedder = Embedder();
+  bool aiReady = false;
+  String? aiStatus; // رسالة تجهيز البحث الذكي
+  double? aiProgress;
+  String? aiError;
+  VectorIndex? _vectors;
+  bool _building = false;
+
+  Future<void> _startAi() async {
+    aiStatus = 'جاري تشغيل البحث الذكي…';
+    notifyListeners();
+    final ok = await embedder.init();
+    aiStatus = null;
+    if (!ok) {
+      aiError = embedder.error;
+      notifyListeners();
+      return;
+    }
+    aiReady = true;
+    notifyListeners();
+    await buildEmbeddings();
+  }
+
+  /// بيحسب "بصمة المعنى" لكل فقرة لسه ماتحسبتش (الكتب الجديدة أو المحدّثة).
+  Future<void> buildEmbeddings() async {
+    if (_building || !aiReady) return;
+    _building = true;
+    try {
+      while (true) {
+        final total = db.countPassages();
+        final batch = db.passagesWithoutEmbedding(8);
+        if (batch.isEmpty) break;
+        final missing = db.countMissingEmbeddings();
+        aiProgress = total == 0 ? null : (total - missing) / total;
+        aiStatus =
+            'تجهيز البحث الذكي: ${((aiProgress ?? 0) * 100).round()}% (${total - missing} من $total فقرة)';
+        notifyListeners();
+        final vectors =
+            await embedder.embed([for (final b in batch) b.$2]);
+        db.saveEmbeddings([for (final b in batch) b.$1], vectors);
+        _vectors = null;
+      }
+    } catch (e) {
+      aiError = 'حصل خطأ في تجهيز البحث الذكي: $e';
+    } finally {
+      _building = false;
+      aiStatus = null;
+      aiProgress = null;
+      notifyListeners();
+    }
+  }
+
+  // ------------------------------------------------------------- الذكاء الاصطناعي (على النت)
+  static const _apiKeySetting = 'anthropic_api_key';
+  String? get apiKey => db.getSetting(_apiKeySetting);
+  void setApiKey(String? key) {
+    db.setSetting(_apiKeySetting, key?.trim());
+    notifyListeners();
+  }
+
+  /// إجابة مكتوبة من الصفحات اللي طلعت في البحث (محتاج نت + مفتاح).
+  Future<String> askOnline(String question, List<SearchHit> hits) {
+    final pages = <AnswerSource>[];
+    for (final h in hits.take(6)) {
+      var text = db.pageText(h.bookId, h.unit);
+      if (text.length > 3500) text = text.substring(0, 3500);
+      pages.add(AnswerSource(h.bookTitle, h.unitLabel, h.unit, text));
+    }
+    return ClaudeClient.answer(
+        apiKey: apiKey ?? '', question: question, sources: pages);
   }
 
   void _reload() {
@@ -143,6 +221,7 @@ class LibraryService extends ChangeNotifier {
     }
     _setBusy(null);
     _reload();
+    unawaited(buildEmbeddings());
     return results;
   }
 
@@ -158,6 +237,7 @@ class LibraryService extends ChangeNotifier {
     } finally {
       _setBusy(null);
       _reload();
+      unawaited(buildEmbeddings());
     }
   }
 
@@ -173,6 +253,7 @@ class LibraryService extends ChangeNotifier {
     } finally {
       _setBusy(null);
       _reload();
+      unawaited(buildEmbeddings());
     }
   }
 
@@ -254,14 +335,81 @@ class LibraryService extends ChangeNotifier {
 
   Future<void> deleteBook(Book book) async {
     db.deleteBook(book.id);
+    _vectors = null;
     final f = File(book.storedPath);
     if (book.storedPath.isNotEmpty && await f.exists()) await f.delete();
     _reload();
   }
 
   // ------------------------------------------------------------- البحث
-  List<SearchHit> search(String q, {Set<int>? bookIds}) =>
-      db.search(q, bookIds: bookIds);
+  /// البحث بالمعنى + الكلمات مع بعض:
+  /// - الذكاء الاصطناعي بيلاقي الفقرات اللي معناها قريب من سؤالك
+  /// - البحث بالكلمات/المصطلحات بيدّي دفعة للصفحات اللي فيها كلامك نفسه
+  /// والنتيجة: صفحات مرتبة حسب الاتنين.
+  Future<List<SearchHit>> search(String q, {Set<int>? bookIds}) async {
+    final keyword = db.search(q, bookIds: bookIds, limit: 80);
+    if (!aiReady) return keyword.take(40).toList();
+
+    final index = _vectors ??= db.loadVectors();
+    if (index.isEmpty) return keyword.take(40).toList();
+
+    final Float32List qv;
+    try {
+      qv = (await embedder.embed([q], query: true)).first;
+    } catch (_) {
+      return keyword.take(40).toList();
+    }
+
+    // أقرب الفقرات في المعنى
+    final near = index.nearest(qv, books: bookIds, k: 150);
+    final semScore = {for (final n in near) n.$1: n.$2};
+    final semHits = db.passagesByIds([for (final n in near) n.$1]);
+
+    final pages = <String, _Ranked>{};
+    void consider(SearchHit h, double sem) {
+      final key = '${h.bookId}:${h.unit}';
+      final cur = pages[key];
+      if (cur == null || sem > cur.sem) {
+        // نحتفظ بمعلومات تطابق الكلمات لو كانت موجودة
+        if (cur != null && h.conceptCount == 0) {
+          h
+            ..matched = cur.hit.matched
+            ..conceptCount = cur.hit.conceptCount
+            ..matchedLabels = cur.hit.matchedLabels;
+        }
+        pages[key] = _Ranked(h, sem);
+      } else if (h.conceptCount > 0 && cur.hit.conceptCount == 0) {
+        cur.hit
+          ..matched = h.matched
+          ..conceptCount = h.conceptCount
+          ..matchedLabels = h.matchedLabels;
+      }
+    }
+
+    for (final h in semHits) {
+      consider(h, semScore[h.passageId] ?? 0);
+    }
+    for (final h in keyword) {
+      consider(h, index.similarity(h.passageId, qv));
+    }
+
+    double finalScore(_Ranked r) {
+      final kw = r.hit.conceptCount == 0
+          ? 0.0
+          : r.hit.matched / r.hit.conceptCount;
+      return r.sem + 0.06 * kw;
+    }
+
+    final ranked = pages.values.toList()
+      ..sort((a, b) => finalScore(b).compareTo(finalScore(a)));
+    return [for (final r in ranked.take(40)) r.hit];
+  }
 
   List<SearchHit> context(SearchHit hit) => db.context(hit.bookId, hit.seq);
+}
+
+class _Ranked {
+  final SearchHit hit;
+  final double sem;
+  _Ranked(this.hit, this.sem);
 }

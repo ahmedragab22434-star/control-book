@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../brand.dart';
 import '../services/library_db.dart';
 import '../services/library_service.dart';
+import '../widgets/ai_settings_dialog.dart';
 import '../widgets/highlighted_text.dart';
 import 'passage_screen.dart';
 import 'pdf_page_screen.dart';
@@ -24,6 +25,13 @@ class _SearchScreenState extends State<SearchScreen> {
   List<String> _terms = [];
   final Set<int> _selectedBooks = {};
   String _lastQuery = '';
+  bool _searching = false;
+  int _searchToken = 0;
+
+  // الإجابة المكتوبة (على النت)
+  String? _answer;
+  String? _answerError;
+  bool _answering = false;
 
   @override
   void initState() {
@@ -44,15 +52,46 @@ class _SearchScreenState extends State<SearchScreen> {
     if (mounted) setState(() {});
   }
 
-  void _search() {
+  Future<void> _search() async {
     final q = _controller.text.trim();
     if (q.isEmpty) return;
     FocusScope.of(context).unfocus();
+    final token = ++_searchToken;
     setState(() {
       _lastQuery = q;
       _terms = LibraryDb.highlightTerms(q);
-      _results = _lib.search(q, bookIds: _selectedBooks);
+      _searching = true;
+      _answer = null;
+      _answerError = null;
     });
+    final results = await _lib.search(q, bookIds: _selectedBooks);
+    if (!mounted || token != _searchToken) return;
+    setState(() {
+      _results = results;
+      _searching = false;
+    });
+  }
+
+  Future<void> _ask() async {
+    if ((_lib.apiKey ?? '').isEmpty) {
+      await showAiSettings(context);
+      if ((_lib.apiKey ?? '').isEmpty) return;
+    }
+    final results = _results;
+    if (results == null || results.isEmpty) return;
+    setState(() {
+      _answering = true;
+      _answer = null;
+      _answerError = null;
+    });
+    try {
+      final a = await _lib.askOnline(_lastQuery, results);
+      if (mounted) setState(() => _answer = a);
+    } catch (e) {
+      if (mounted) setState(() => _answerError = '$e');
+    } finally {
+      if (mounted) setState(() => _answering = false);
+    }
   }
 
   Future<void> _pickBooks() async {
@@ -112,6 +151,13 @@ class _SearchScreenState extends State<SearchScreen> {
                 style: TextStyle(fontSize: 13, color: Colors.white70)),
           ],
         ),
+        actions: [
+          IconButton(
+            tooltip: 'إعدادات الذكاء الاصطناعي',
+            icon: const Icon(Icons.auto_awesome),
+            onPressed: () => showAiSettings(context),
+          ),
+        ],
       ),
       body: Column(children: [
         Padding(
@@ -154,7 +200,24 @@ class _SearchScreenState extends State<SearchScreen> {
                   style: TextStyle(color: scheme.outline)),
           ]),
         ),
+        if (_lib.aiStatus != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Column(children: [
+              Row(children: [
+                const Icon(Icons.auto_awesome, size: 16, color: Brand.accent),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(_lib.aiStatus!,
+                      style: TextStyle(fontSize: 12, color: scheme.outline)),
+                ),
+              ]),
+              const SizedBox(height: 4),
+              LinearProgressIndicator(value: _lib.aiProgress, minHeight: 3),
+            ]),
+          ),
         const SizedBox(height: 8),
+        if (_searching) const LinearProgressIndicator(),
         Expanded(child: _body(noBooks)),
       ]),
     );
@@ -178,7 +241,7 @@ class _SearchScreenState extends State<SearchScreen> {
         icon: Icons.manage_search,
         title: 'اسأل أي سؤال هندسي',
         subtitle:
-            'التطبيق هيدور في كل الكتب ويطلعلك الفقرات اللي فيها الإجابة، ومعاها اسم الكتاب ورقم الصفحة.\nكله بيشتغل من غير إنترنت.',
+            'اوصف اللي محتاجه بكلامك، والتطبيق هيفهم المعنى ويطلعلك الصفحات المناسبة من كتبك.\nالبحث شغال من غير إنترنت، ولو فيه نت يقدر يكتبلك إجابة كمان.',
         action: Wrap(
           alignment: WrapAlignment.center,
           spacing: 8,
@@ -206,9 +269,12 @@ class _SearchScreenState extends State<SearchScreen> {
     }
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
-      itemCount: _results!.length,
+      itemCount: _results!.length + 1,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (context, i) => _ResultCard(
+      itemBuilder: (context, index) {
+        if (index == 0) return _answerCard();
+        final i = index - 1;
+        return _ResultCard(
         hit: _results![i],
         terms: _terms,
         onTap: () {
@@ -220,8 +286,66 @@ class _SearchScreenState extends State<SearchScreen> {
           Navigator.of(context)
               .push(MaterialPageRoute(builder: (_) => page));
         },
-      ),
+      );
+      },
     );
+  }
+
+  /// كارت الإجابة المكتوبة بالذكاء الاصطناعي (فوق النتايج).
+  Widget _answerCard() {
+    final scheme = Theme.of(context).colorScheme;
+    if (_answering) {
+      return Card(
+        color: scheme.tertiaryContainer.withValues(alpha: 0.5),
+        child: const Padding(
+          padding: EdgeInsets.all(16),
+          child: Row(children: [
+            SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2)),
+            SizedBox(width: 12),
+            Expanded(child: Text('بيقرا الصفحات ويكتبلك الإجابة…')),
+          ]),
+        ),
+      );
+    }
+    if (_answer != null) {
+      return Card(
+        color: scheme.tertiaryContainer.withValues(alpha: 0.5),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Row(children: [
+              Icon(Icons.auto_awesome, color: Brand.accent),
+              SizedBox(width: 8),
+              Text('الإجابة من كتبك',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            ]),
+            const SizedBox(height: 10),
+            SelectableText(_answer!,
+                style: const TextStyle(fontSize: 15, height: 1.8)),
+            const SizedBox(height: 6),
+            Text('الصفحات اللي اتاخدت منها الإجابة موجودة تحت 👇',
+                style: TextStyle(fontSize: 12, color: scheme.outline)),
+          ]),
+        ),
+      );
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (_answerError != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text(_answerError!,
+              style: TextStyle(color: scheme.error, fontSize: 13)),
+        ),
+      FilledButton.tonalIcon(
+        onPressed: _ask,
+        icon: const Icon(Icons.auto_awesome),
+        label: const Text('اكتبلي إجابة من الصفحات دي (محتاج نت)'),
+      ),
+    ]);
   }
 }
 

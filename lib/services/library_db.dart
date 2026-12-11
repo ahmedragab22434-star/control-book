@@ -1,7 +1,11 @@
 /// قاعدة البيانات: الكتب + الفقرات + فهرس البحث FTS5.
 library;
 
+import 'dart:typed_data';
+
 import 'package:sqlite3/sqlite3.dart';
+
+import 'ai/embedder.dart';
 
 import 'arabic_text.dart';
 import 'smart_query.dart';
@@ -99,7 +103,16 @@ class LibraryDb {
       CREATE VIRTUAL TABLE IF NOT EXISTS passages_fts USING fts5(
         norm, tokenize = 'unicode61 remove_diacritics 2'
       );
+      CREATE TABLE IF NOT EXISTS settings(
+        key TEXT PRIMARY KEY,
+        value TEXT
+      );
     ''');
+    // عمود بصمة المعنى (للبحث الذكي) — بيتضاف للقواعد القديمة لو مش موجود
+    final cols = db.select('PRAGMA table_info(passages)');
+    if (!cols.any((c) => c['name'] == 'emb')) {
+      db.execute('ALTER TABLE passages ADD COLUMN emb BLOB');
+    }
     return LibraryDb._(db);
   }
 
@@ -275,6 +288,99 @@ class LibraryDb {
       ''', [bookId, seq - radius, seq + radius])
       .map(SearchHit.fromRow)
       .toList();
+
+  // ------------------------------------------------------------- الإعدادات
+  String? getSetting(String key) {
+    final r = _db.select('SELECT value FROM settings WHERE key = ?', [key]);
+    return r.isEmpty ? null : r.first['value'] as String?;
+  }
+
+  void setSetting(String key, String? value) {
+    if (value == null || value.isEmpty) {
+      _db.execute('DELETE FROM settings WHERE key = ?', [key]);
+    } else {
+      _db.execute(
+          'INSERT INTO settings(key, value) VALUES(?, ?) '
+          'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+          [key, value]);
+    }
+  }
+
+  // ------------------------------------------------------------- بصمات المعنى
+  int countPassages() =>
+      _db.select('SELECT COUNT(*) AS n FROM passages').first['n'] as int;
+
+  int countMissingEmbeddings() => _db
+      .select('SELECT COUNT(*) AS n FROM passages WHERE emb IS NULL')
+      .first['n'] as int;
+
+  List<(int, String)> passagesWithoutEmbedding(int limit) => [
+        for (final r in _db.select(
+            'SELECT id, content FROM passages WHERE emb IS NULL ORDER BY id LIMIT ?',
+            [limit]))
+          (r['id'] as int, r['content'] as String)
+      ];
+
+  void saveEmbeddings(List<int> ids, List<Float32List> vectors) {
+    _db.execute('BEGIN');
+    try {
+      final st = _db.prepare('UPDATE passages SET emb = ? WHERE id = ?');
+      for (var i = 0; i < ids.length; i++) {
+        st.execute([vectors[i].buffer.asUint8List(), ids[i]]);
+      }
+      st.dispose();
+      _db.execute('COMMIT');
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  VectorIndex loadVectors() {
+    final rows = _db
+        .select('SELECT id, book_id, emb FROM passages WHERE emb IS NOT NULL');
+    final n = rows.length;
+    final ids = Int32List(n);
+    final books = Int32List(n);
+    final data = Float32List(n * Embedder.dim);
+    var k = 0;
+    for (final r in rows) {
+      final blob = r['emb'] as Uint8List;
+      if (blob.length != Embedder.dim * 4) continue;
+      final v = Uint8List.fromList(blob).buffer.asFloat32List();
+      ids[k] = r['id'] as int;
+      books[k] = r['book_id'] as int;
+      data.setRange(k * Embedder.dim, (k + 1) * Embedder.dim, v);
+      k++;
+    }
+    return VectorIndex(
+      Int32List.sublistView(ids, 0, k),
+      Int32List.sublistView(books, 0, k),
+      Float32List.sublistView(data, 0, k * Embedder.dim),
+    );
+  }
+
+  /// فقرات بأرقامها (بنفس شكل نتايج البحث).
+  List<SearchHit> passagesByIds(List<int> ids) {
+    if (ids.isEmpty) return [];
+    return _db
+        .select('''
+          SELECT p.id, p.book_id, p.unit, p.seq, p.content,
+                 b.title, b.unit_label, b.stored_path, b.format, 0 AS score
+          FROM passages p JOIN books b ON b.id = p.book_id
+          WHERE p.id IN (${ids.join(',')})
+        ''')
+        .map(SearchHit.fromRow)
+        .toList();
+  }
+
+  /// نص صفحة كاملة (كل فقراتها) — بيتبعت للذكاء الاصطناعي اللي على النت.
+  String pageText(int bookId, int unit) => _db
+      .select(
+          'SELECT content FROM passages WHERE book_id = ? AND unit = ? ORDER BY seq',
+          [bookId, unit])
+      .map((r) => r['content'] as String)
+      .join('\n');
 
   void dispose() => _db.dispose();
 }
