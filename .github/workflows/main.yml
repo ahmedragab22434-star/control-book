@@ -2,6 +2,7 @@ name: Build Auto Control
 on:
   push:
   workflow_dispatch:
+
 jobs:
   android:
     runs-on: ubuntu-latest
@@ -16,18 +17,54 @@ jobs:
           channel: stable
           cache: true
       - run: flutter create --org com.autocontroleg --project-name auto_control --platforms=android,ios,windows,macos,linux .
+      - name: Download AI model
+        run: |
+          mkdir -p assets/ai
+          curl -L --fail --retry 3 -o assets/ai/model.onnx https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/onnx/model_quantized.onnx
+          curl -L --fail --retry 3 -o tokenizer.json https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/tokenizer.json
+          python3 - <<'PY'
+          import json
+          t = json.load(open('tokenizer.json', encoding='utf8'))
+          m = t['model']
+          assert m['type'] == 'Unigram', m['type']
+          with open('assets/ai/vocab.tsv', 'w', encoding='utf8', newline='\n') as f:
+              f.write('\n'.join(p.replace('\t', ' ').replace('\n', ' ') + '\t' + str(s) for p, s in m['vocab']))
+          print('vocab', len(m['vocab']), 'unk', m.get('unk_id'))
+          PY
+          rm tokenizer.json
+          ls -la assets/ai
       - run: flutter pub get
       - run: dart run flutter_launcher_icons
-      - name: App name + links
+      - name: Android settings
         run: |
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's/android:label="auto_control"/android:label="Auto Control"/' $M
+          sed -i '0,/<application/s##<uses-permission android:name="android.permission.INTERNET" />\n    <application#' $M
           sed -i 's#<queries>#<queries><intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent><intent><action android:name="android.intent.action.DIAL" /><data android:scheme="tel" /></intent>#' $M
-      - run: flutter build apk --release
+          echo '-keep class ai.onnxruntime.** { *; }' >> android/app/proguard-rules.pro
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' android/app/build.gradle.kts || true
+      - run: flutter build apk --release --split-per-abi
+      - name: Sign with Auto Control key
+        env:
+          KS: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          IN=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > ks.jks
+            BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
+            "$ANDROID_HOME/build-tools/$BT/apksigner" sign --ks ks.jks \
+              --ks-pass pass:d86df30b5fab231ed990601d --key-pass pass:d86df30b5fab231ed990601d \
+              --ks-key-alias autocontrol --out AutoControl.apk "$IN"
+            rm ks.jks
+          else
+            echo "No KEYSTORE_B64 secret - using temporary key"
+            cp "$IN" AutoControl.apk
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: AutoControl-Android
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: AutoControl.apk
+
   windows:
     runs-on: windows-latest
     steps:
@@ -37,6 +74,22 @@ jobs:
           channel: stable
           cache: true
       - run: flutter create --org com.autocontroleg --project-name auto_control --platforms=android,ios,windows,macos,linux .
+      - name: Download AI model
+        shell: bash
+        run: |
+          mkdir -p assets/ai
+          curl -L --fail --retry 3 -o assets/ai/model.onnx https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/onnx/model_quantized.onnx
+          curl -L --fail --retry 3 -o tokenizer.json https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/tokenizer.json
+          python - <<'PY'
+          import json
+          t = json.load(open('tokenizer.json', encoding='utf8'))
+          m = t['model']
+          assert m['type'] == 'Unigram', m['type']
+          with open('assets/ai/vocab.tsv', 'w', encoding='utf8', newline='\n') as f:
+              f.write('\n'.join(p.replace('\t', ' ').replace('\n', ' ') + '\t' + str(s) for p, s in m['vocab']))
+          print('vocab', len(m['vocab']), 'unk', m.get('unk_id'))
+          PY
+          rm tokenizer.json
       - run: flutter pub get
       - run: dart run flutter_launcher_icons
       - name: Window title
